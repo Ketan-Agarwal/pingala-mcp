@@ -1,4 +1,4 @@
-"""Runs the server against a small local imitation of the portal."""
+"""A small local imitation of the portal for the tests to run against."""
 
 import json
 import os
@@ -12,7 +12,9 @@ os.environ["PINGALA_CONFIG"] = os.devnull + ".missing"
 for var in ("PINGALA_USER", "PINGALA_PASSWORD", "PINGALA_BASE_URL", "PINGALA_NO_CACHE_PASS"):
     os.environ.pop(var, None)
 
-import server
+from pingala.client import portal as client
+from pingala.config import CFG
+from pingala.tools import session as session_tools
 
 LOGIN = """<title>Login</title><form action="/IITK-0/j_spring_security_check" method="post">
 <input type="hidden" name="_csrf" value="login-token"><input name="username">
@@ -93,10 +95,10 @@ def portal(monkeypatch, tmp_path):
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Portal)
     httpd.logins, httpd.submitted = 0, None
     threading.Thread(target=httpd.serve_forever, args=(0.01,), daemon=True).start()
-    monkeypatch.setitem(server.CFG, "base_url", f"http://127.0.0.1:{httpd.server_port}")
-    monkeypatch.setattr(server, "ask_secret", lambda prompt, title: "pa%ss")
+    monkeypatch.setitem(CFG, "base_url", f"http://127.0.0.1:{httpd.server_port}")
+    monkeypatch.setattr(session_tools, "ask_password", lambda user: "pa%ss")
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-    server._reset_state()
+    client.reset()
     yield httpd
     httpd.shutdown()
     httpd.server_close()
@@ -104,99 +106,5 @@ def portal(monkeypatch, tmp_path):
 
 @pytest.fixture
 def session(portal):
-    assert json.loads(server.login("student"))["ok"]
+    assert json.loads(session_tools.login("student"))["ok"]
     return portal
-
-
-def test_login_result_does_not_contain_password(portal):
-    result = server.login("student")
-    assert json.loads(result)["ok"]
-    assert "pa%ss" not in result
-
-
-def test_login_needs_a_username(portal):
-    assert "no username" in json.loads(server.login())["error"]
-    assert portal.logins == 0
-
-
-def test_rejected_password_is_forgotten(portal, monkeypatch):
-    monkeypatch.setattr(server, "ask_secret", lambda prompt, title: "wrong")
-    assert "rejected" in json.loads(server.login("student"))["error"]
-    assert server._state["password"] == ""
-
-
-def test_tools_require_login(portal):
-    assert json.loads(server.grades())["needs_login"]
-    assert portal.logins == 0
-
-
-def test_expired_session_is_renewed(session):
-    server._state["session"].cookies.clear()
-    assert json.loads(server.keepalive())["ok"]
-    assert session.logins == 2
-
-
-def test_logout_clears_session_and_password(session):
-    result = json.loads(server.logout())
-    assert result["logout_requested"] and not result["status_after"]["logged_in"]
-    assert server._state["password"] == ""
-
-
-@pytest.mark.parametrize("url", ["https://example.com/", "//example.com/x"])
-def test_other_hosts_are_refused(session, url):
-    for result in (
-        server.get_page(url),
-        server.raw_page(url),
-        server.submit_form("/IITK-0/editForm", {}, action_url="https://example.com/"),
-    ):
-        assert "refusing" in json.loads(result)["error"]
-    assert session.submitted is None
-
-
-def test_submit_form_keeps_current_values(session):
-    result = json.loads(server.submit_form("editForm", {"reason": "new text"}))
-    assert result["ok"] and result["title"] == "Saved"
-    path, data, token = session.submitted
-    assert path == "/IITK-0/save" and token == "tok"
-    assert data == {
-        "_csrf": ["tok"], "pk": ["7"], "reason": ["new text"],
-        "kind": ["b"], "slot": ["pm"], "agree": ["yes"],
-    }
-
-
-def test_submit_form_needs_a_matching_form(session):
-    assert not json.loads(server.submit_form("editForm", {}, form_action="nothing"))["ok"]
-    assert session.submitted is None
-
-
-def test_timetable_is_saved(session):
-    result = json.loads(server.timetable(semester="Even"))
-    assert result["course_detail_pks"] == ["PK1"]
-    with open(result["full_timetable_file"], encoding="utf-8") as fh:
-        assert json.load(fh)["rows"] == [["1", "XX", "SAMPLE COURSE (XX101)"]]
-    assert "available" in json.loads(server.timetable(session="1980"))
-
-
-def test_grades(session):
-    result = json.loads(server.grades())
-    assert result["current_cpi"] == "8.0"
-    assert result["courses"][0]["course_type"] == "DC"
-    assert result["semesters"][0]["spi"] == "8.5"
-
-
-def test_menu_attendance_and_missing_page(session):
-    names = {p["name"] for p in json.loads(server.menu())["pages"]}
-    assert names == {"Check Timetable", "Edit Form"}
-    assert json.loads(server.attendance())["records"] == [{"day": "Mon"}]
-    assert json.loads(server.navigate("missing"))["status_code"] == 404
-
-
-def test_pinentry_password_is_decoded(tmp_path):
-    fake = tmp_path / "pinentry"
-    fake.write_text(
-        "#!/bin/sh\necho OK ready\nwhile read cmd rest; do\n"
-        'case $cmd in GETPIN) echo "D pa%25ss";; esac\necho OK\n'
-        "[ $cmd = BYE ] && exit\ndone\n"
-    )
-    fake.chmod(0o755)
-    assert server._ask_pinentry("Password:", "Login", str(fake)) == "pa%ss"

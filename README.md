@@ -6,10 +6,9 @@ This is an unofficial student project. IIT Kanpur does not run or endorse it.
 
 ## Requirements
 
-- Linux or macOS. It was written and tested on Linux; macOS is untested.
+- Python 3.11 or newer. It was written and tested on Linux; macOS and Windows are untested.
 - [uv](https://docs.astral.sh/uv/), which installs the Python dependencies on first run.
 - The IITK network or VPN.
-- `pinentry`, `zenity`, `yad` or `kdialog` for the password prompt. On macOS, install `pinentry-mac`.
 
 ## Setup
 
@@ -37,7 +36,9 @@ OpenCode, in `opencode.json`:
 }
 ```
 
-Then ask the assistant to log in to Pingala. A password prompt opens on your machine. If it does not appear, pass `DISPLAY` or `WAYLAND_DISPLAY` to the server's environment.
+Then ask the assistant to log in to Pingala. A password prompt opens on your machine, using `pinentry`, `zenity`, `yad` or `kdialog` if one is installed. Otherwise a password page opens in your browser, served from your own computer at `127.0.0.1`.
+
+On Linux the server needs `DISPLAY` or `WAYLAND_DISPLAY` in its environment to open either one. On a machine with no display, such as over SSH, set `PINGALA_PASSWORD`.
 
 ## Privacy and safety
 
@@ -82,6 +83,18 @@ Settings can go in `~/.config/pingala/config.json` or in environment variables, 
 ## CAPTCHA after failed logins
 
 Pingala asks for a CAPTCHA after several wrong passwords, and the server cannot answer it. Log in once in a browser, then try again.
+
+## Code layout
+
+| File | Contents |
+|---|---|
+| `server.py` | Entry point |
+| `pingala/config.py` | Settings |
+| `pingala/client.py` | HTTP session, login and CSRF tokens |
+| `pingala/parsing.py` | Portal HTML to plain data |
+| `pingala/prompt.py` | Password prompts |
+| `pingala/app.py` | MCP server object and the decorator for tools that need a login |
+| `pingala/tools/` | The tools: `session.py`, `pages.py` and `student.py` |
 
 ## Tests
 
