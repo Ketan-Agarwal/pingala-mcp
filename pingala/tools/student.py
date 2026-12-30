@@ -13,6 +13,7 @@ from bs4 import BeautifulSoup
 from ..app import portal_tool
 from ..client import portal
 from ..parsing import parse_grades, parse_page, select_options
+from ..timetable import clashes, parse_course, pick, search
 
 
 def _tables_and_text(link: str, params: dict[str, str] | None = None, limit: int = 1500) -> dict[str, Any]:
@@ -29,70 +30,157 @@ def _current_semester() -> str:
     return "Even" if month <= 5 else "Summer"
 
 
+def _load_timetable(session: str, semester: str) -> dict[str, Any]:
+    """The timetable of one term, kept for 15 minutes because the page is
+    large. An empty session is the newest and an empty semester the current
+    one."""
+    key = (session, semester or _current_semester())
+    cached = portal.timetables.get(key)
+    if cached and time.time() - cached["ts"] < 900:
+        return cached
+
+    html = portal.get_fragment("listViewTimetable").text
+    sessions = select_options(html, "academic_session_pk")
+    semesters = select_options(html, "semester_master_pk")
+
+    def choose(options: list[tuple[str, str]], wanted: str) -> tuple[str, str] | None:
+        return next((o for o in options if wanted.lower() in o[1].lower() or wanted == o[0]), None)
+
+    ses, sem = choose(sessions, key[0]), choose(semesters, key[1])
+    if not ses or not sem:
+        raise ValueError(
+            f"session/semester not found; sessions: {', '.join(t for _, t in sessions)}; "
+            f"semesters: {', '.join(t for _, t in semesters)}"
+        )
+    r = portal.get_fragment(
+        "listViewTimetable", {"academic_session_pk": ses[0], "semester_master_pk": sem[0]}
+    )
+    r.raise_for_status()
+    rows = [
+        [c.get_text(" ", strip=True) for c in tr.find_all(["th", "td"])]
+        for tr in BeautifulSoup(r.text, "html.parser").find_all("tr")
+    ]
+    portal.timetables[key] = {
+        "session": ses[1],
+        "semester": sem[1],
+        "rows": [row for row in rows if len(row) == 15 and row[0].isdigit()],
+        "page": parse_page(r.text, r.url),
+        "pks": sorted(
+            set(re.findall(r"(?:viewCourseContentDetail\?pk=|ViewCourseDetail\(')(\w+)", r.text))
+        ),
+        "ts": time.time(),
+    }
+    return portal.timetables[key]
+
+
+def _courses(term: dict[str, Any]) -> list[dict[str, Any]]:
+    return [parse_course(row) for row in term["rows"]]
+
+
+def _untimed(courses: list[dict[str, Any]]) -> dict[str, list[str]]:
+    return {c["code"]: c["untimed"] for c in courses if c["untimed"]}
+
+
 @portal_tool
 def timetable(session: str = "", semester: str = "") -> dict[str, Any]:
     """Get the course timetable. The reply holds the first 100 rows; the
-    complete list is saved as JSON at full_timetable_file.
+    complete list is saved as JSON at full_timetable_file. To look for
+    particular courses, use find_courses().
 
     Args:
         session: academic session, e.g. '2026-2027'. Newest by default.
         semester: 'Odd', 'Even' or 'Summer'. Current one by default.
     """
-    html = portal.get_fragment("listViewTimetable").text
-    sessions = select_options(html, "academic_session_pk")
-    semesters = select_options(html, "semester_master_pk")
-
-    def pick(options: list[tuple[str, str]], wanted: str) -> tuple[str, str] | None:
-        return next((o for o in options if wanted.lower() in o[1].lower() or wanted == o[0]), None)
-
-    ses = pick(sessions, session)
-    sem = pick(semesters, semester or _current_semester())
-    if not ses or not sem:
-        return {
-            "ok": False,
-            "error": "session/semester not found",
-            "available": {
-                "sessions": [t for _, t in sessions],
-                "semesters": [t for _, t in semesters],
-            },
-        }
-
-    r = portal.get_fragment(
-        "listViewTimetable", {"academic_session_pk": ses[0], "semester_master_pk": sem[0]}
-    )
-    r.raise_for_status()
-    page = parse_page(r.text, r.url)
-    pks = re.findall(r"(?:viewCourseContentDetail\?pk=|ViewCourseDetail\(')(\w+)", r.text)
-
-    rows = [
-        [c.get_text(" ", strip=True) for c in tr.find_all(["th", "td"])]
-        for tr in BeautifulSoup(r.text, "html.parser").find_all("tr")
-    ]
-    rows = [
-        row for row in rows
-        if len(row) >= 3 and any(re.search(r"\([A-Z]{2,3}\d+", cell) for cell in row)
-    ]
+    term = _load_timetable(session, semester)
     saved_to = ""
-    if rows:
+    if term["rows"]:
         cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "pingala"
         cache.mkdir(parents=True, exist_ok=True)
-        name = re.sub(r"[^A-Za-z0-9]+", "_", f"{ses[1]}_{sem[1]}")
+        name = re.sub(r"[^A-Za-z0-9]+", "_", f"{term['session']}_{term['semester']}")
         out = cache / f"timetable_{name}.json"
-        out.write_text(
-            json.dumps({"session": ses[1], "semester": sem[1], "rows": rows}, ensure_ascii=False),
-            encoding="utf-8",
-        )
+        saved = {k: term[k] for k in ("session", "semester", "rows")}
+        out.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
         saved_to = str(out)
 
     return {
         "ok": True,
-        "session": ses[1],
-        "semester": sem[1],
-        "tables": page["tables"],
-        "text": page["text"][:1500],
-        "course_detail_pks": sorted(set(pks))[:40],
-        "total_courses": len(rows),
+        "session": term["session"],
+        "semester": term["semester"],
+        "tables": term["page"]["tables"],
+        "text": term["page"]["text"][:1500],
+        "course_detail_pks": term["pks"][:40],
+        "total_courses": len(term["rows"]),
         "full_timetable_file": saved_to,
+    }
+
+
+@portal_tool
+def find_courses(
+    query: str = "",
+    department: str = "",
+    within: str = "",
+    fits_with: list[str] | None = None,
+    session: str = "",
+    semester: str = "",
+    limit: int = 40,
+) -> dict[str, Any]:
+    """Search the timetable. A course must match every filter given.
+
+    Args:
+        query: words to find in the code, title, instructor or course type,
+            e.g. 'OE-1' or 'machine learning'. Numbers match in full.
+        department: department code, e.g. 'CSE'.
+        within: free time that all of the course's meetings must fall in,
+            e.g. 'TTh 14:00-18:00' or 'M 09:00-12:00, W 09:00-12:00'. Days
+            are M, T, W, Th, F and S.
+        fits_with: course codes the result must not clash with.
+        session: academic session, e.g. '2026-2027'. Newest by default.
+        semester: 'Odd', 'Even' or 'Summer'. Current one by default.
+        limit: the most courses to return.
+
+    Courses with no fixed time are left out when within or fits_with is
+    used. A code in fits_with without its section stands for all sections.
+    `untimed` names meetings the timetable gives no time for, in a course or
+    in the fits_with courses: tell the user those could still clash. Labs may
+    list the times of every batch, so a lab can rule out a course that fits
+    the user's own batch.
+    """
+    term = _load_timetable(session, semester)
+    courses = _courses(term)
+    found = search(courses, query, department, within, fits_with)
+    return {
+        "ok": True,
+        "session": term["session"],
+        "semester": term["semester"],
+        "matched": len(found),
+        "untimed": _untimed(pick(courses, fits_with or [])),
+        "courses": found[: max(1, limit)],
+    }
+
+
+@portal_tool
+def check_clashes(courses: list[str], session: str = "", semester: str = "") -> dict[str, Any]:
+    """Check whether courses overlap in the timetable, counting lectures,
+    tutorials and practicals. Courses in different halves of the semester do
+    not clash. `untimed` names meetings the timetable gives no time for: tell
+    the user those could still clash. Labs and tutorials may list the times
+    of every batch, so check the user's own batch before calling it a clash.
+
+    Args:
+        courses: course codes, e.g. ['CS330', 'MTH101/A']. A code without
+            its section checks every section.
+        session: academic session, e.g. '2026-2027'. Newest by default.
+        semester: 'Odd', 'Even' or 'Summer'. Current one by default.
+    """
+    term = _load_timetable(session, semester)
+    chosen = pick(_courses(term), courses)
+    return {
+        "ok": True,
+        "session": term["session"],
+        "semester": term["semester"],
+        "clashes": clashes(chosen),
+        "untimed": _untimed(chosen),
+        "courses": chosen,
     }
 
 

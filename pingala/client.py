@@ -24,13 +24,22 @@ def site_url(path_or_url: str) -> str:
     CSRF tokens elsewhere."""
     url = urljoin(CFG["base_url"] + "/", path_or_url)
     if urlsplit(url)[:2] != urlsplit(CFG["base_url"])[:2]:
-        raise ValueError(f"refusing to contact {url}: only {CFG['base_url']} is allowed")
+        raise requests.exceptions.InvalidURL(
+            f"refusing to contact {url}: only {CFG['base_url']} is allowed"
+        )
     return url
 
 
 def portal_url(link: str) -> str:
     """Resolve a menu link ID against the portal root (/IITK-0/)."""
     return site_url(CFG["login_path"].rsplit("/", 1)[0] + "/" + link.lstrip("/"))
+
+
+class _Session(requests.Session):
+    def get_redirect_target(self, resp: requests.Response) -> str | None:
+        """Apply the host check to redirects too."""
+        target = super().get_redirect_target(resp)
+        return site_url(urljoin(resp.url, target)) if target else None
 
 
 class Portal:
@@ -40,12 +49,13 @@ class Portal:
         self.reset()
 
     def reset(self) -> None:
-        self.session = requests.Session()
+        self.session = _Session()
         self.session.headers["User-Agent"] = UA
         self.username = ""
         self.password = ""
         self._csrf: dict[str, Any] = {}
         self._menu: list[dict[str, str]] = []
+        self.timetables: dict[tuple[str, str], dict[str, Any]] = {}
 
     def request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
         return self.session.request(

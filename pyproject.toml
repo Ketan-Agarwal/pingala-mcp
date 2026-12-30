@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pingala-mcp"
+version = "0.1.0"
+description = "MCP server for the Pingala campus portal of IIT Kanpur: timetable, grades, attendance and forms."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=1.22.0",
+    "requests>=2.31.0",
+    "beautifulsoup4>=4.12.0",
+]
+
+[project.scripts]
+pingala-mcp = "pingala.__main__:main"
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["pingala"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/pingala",
+    "/tests",
+    "/README.md",
+    "/LICENSE",
+    "/pyproject.toml",
+    "/server.py",
+]

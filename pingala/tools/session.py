@@ -5,20 +5,20 @@ from typing import Any
 
 import requests
 
-from ..app import dumps, mcp, portal_tool
+from ..app import READ_ONLY, MAY_ACT, dumps, mcp, portal_tool
 from ..client import portal, site_url
 from ..config import CFG
 from ..prompt import ask_password
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def status() -> str:
     """Check whether this server's Pingala session is logged in. Reports
     logged_in, final_url and page_title."""
     return dumps(portal.check_login())
 
 
-@mcp.tool()
+@mcp.tool(annotations=MAY_ACT)
 def login(username: str = "", always_prompt: bool = False) -> str:
     """Log in to Pingala (IIT Kanpur campus portal).
 
@@ -54,7 +54,7 @@ def login(username: str = "", always_prompt: bool = False) -> str:
     return dumps(result)
 
 
-@mcp.tool()
+@mcp.tool(annotations=MAY_ACT)
 def logout() -> str:
     """Log out of Pingala and forget the cached password."""
     outcome: dict[str, Any] = {}

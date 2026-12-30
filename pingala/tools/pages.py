@@ -4,7 +4,7 @@ from typing import Any
 
 import requests
 
-from ..app import portal_tool
+from ..app import CHANGES_RECORDS, MAY_ACT, portal_tool
 from ..client import AJAX, portal, portal_url, site_url
 from ..config import CFG
 from ..parsing import parse_response
@@ -25,7 +25,7 @@ def menu() -> dict[str, Any]:
     return {"ok": True, "count": len(items), "pages": items}
 
 
-@portal_tool
+@portal_tool(annotations=MAY_ACT)
 def navigate(link: str, params: dict[str, str] | None = None) -> dict[str, Any]:
     """Open a Pingala page by its menu link ID (from menu()) and return its
     title, text, tables, forms and links. Works for any portal page, such as
@@ -35,14 +35,14 @@ def navigate(link: str, params: dict[str, str] | None = None) -> dict[str, Any]:
     return portal.fragment(link, params)
 
 
-@portal_tool
+@portal_tool(annotations=MAY_ACT)
 def get_page(path: str) -> dict[str, Any]:
     """Fetch a Pingala page by path (e.g. /IITK-0/somepage) or full Pingala
     URL and return its title, text, tables, forms and links."""
     return parse_response(portal.request("GET", site_url(path)))
 
 
-@portal_tool
+@portal_tool(annotations=MAY_ACT)
 def raw_page(path: str, max_chars: int = 150000, referer: str = "") -> dict[str, Any]:
     """Fetch a Pingala page and return its unparsed HTML or JSON, including
     scripts, cut to max_chars. Use it to find AJAX endpoints and hidden
@@ -64,30 +64,21 @@ def raw_page(path: str, max_chars: int = 150000, referer: str = "") -> dict[str,
     }
 
 
-@portal_tool
-def submit_form(
+def _listed(value: str | list[str]) -> list[str]:
+    return value if isinstance(value, list) else [value]
+
+
+def _prepare(
     path: str,
     values: dict[str, str | list[str]],
-    form_action: str = "",
-    method: str = "",
-    action_url: str = "",
+    form_action: str,
+    method: str,
+    action_url: str,
 ) -> dict[str, Any]:
-    """Fill and submit a form on a Pingala page. This changes real records,
-    so confirm the values with the user first.
-
-    Loads the page at `path` (a menu link such as 'addLodgeComplaint', or a
-    path or full URL), puts `values` over the form's current values, submits
-    it and returns the resulting page. Hidden fields and the CSRF token are
-    kept. Use navigate() first to see the fields.
-
-    Args:
-        form_action: pick the form whose action contains this text. The
-            first form is used by default.
-        method: override the form's method.
-        action_url: submit to this address instead of the form's action, for
-            pages whose JavaScript posts elsewhere (e.g.
-            'saveHssAllotedCourses').
-    """
+    """Load the page and work out the request a submission would send. The
+    preview and the real submission both use this, so they match. Returns an
+    error result, or the page, form, data, method and target, plus the
+    changes and unknown fields."""
     if path.startswith(("http://", "https://", "/")):
         page = parse_response(portal.request("GET", site_url(path)))
     else:
@@ -109,35 +100,104 @@ def submit_form(
             "available_forms": [f["action"] for f in page["forms"]],
         }
 
+    fields = form["fields"]
+    files = [name for name, field in fields.items() if field["type"] == "file"]
+    if refused := [name for name in files if name in values]:
+        return {"ok": False, "error": f"files cannot be uploaded: {', '.join(refused)}"}
+    values = {name: value for name, value in values.items() if name != "_csrf"}
     data = {
         name: field["value"]
-        for name, field in form["fields"].items()
-        if field["type"] != "file" and field["value"] != []
+        for name, field in fields.items()
+        if name not in files and field["value"] != []
     }
     data.update(values)
     http_method = (method or form["method"]).upper()
+    if http_method == "GET":
+        data.pop("_csrf", None)  # it would end up in the address
     if action_url and not action_url.startswith(("http://", "https://")):
         target = portal_url(action_url)
     else:
         target = site_url(action_url or form["action"])
+    return {
+        "ok": True,
+        "page": page,
+        "data": data,
+        "method": http_method,
+        "target": target,
+        "changes": {
+            name: {"from": fields[name]["value"], "to": value}
+            for name, value in values.items()
+            if name in fields and _listed(value) != _listed(fields[name]["value"])
+        },
+        "unknown_fields": [name for name in values if name not in fields],
+        "files_not_sent": files,
+    }
+
+
+@portal_tool(annotations=CHANGES_RECORDS)
+def submit_form(
+    path: str,
+    values: dict[str, str | list[str]],
+    form_action: str = "",
+    method: str = "",
+    action_url: str = "",
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    """Fill and submit a form on a Pingala page. This changes real records.
+    Preview first: call with dry_run=True (the default), show the user the
+    changes, and only after they confirm call again with dry_run=False.
+
+    Loads the page at `path` (a menu link such as 'addLodgeComplaint', or a
+    path or full URL), puts `values` over the form's current values, submits
+    it and returns the resulting page. Hidden fields are kept. Use navigate()
+    first to see the fields.
+
+    Args:
+        values: field names and their new values.
+        form_action: pick the form whose action contains this text. The
+            first form is used by default.
+        method: override the form's method.
+        action_url: submit to this address instead of the form's action, for
+            pages whose JavaScript posts elsewhere (e.g.
+            'saveHssAllotedCourses').
+        dry_run: True shows what would be sent without sending it; False
+            submits.
+    """
+    plan = _prepare(path, values, form_action, method, action_url)
+    if not plan["ok"]:
+        return plan
+    data, http_method, target = plan["data"], plan["method"], plan["target"]
+    shown = {name: value for name, value in data.items() if name != "_csrf"}
+    if dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "message": "nothing was sent; call again with dry_run=false to submit",
+            "method": http_method,
+            "target": target,
+            "values": shown,
+            "changes": plan["changes"],
+            "unknown_fields": plan["unknown_fields"],
+            "files_not_sent": plan["files_not_sent"],
+        }
 
     def send(csrf: dict[str, str]) -> requests.Response:
-        headers = {**AJAX, "Referer": page["url"]}
+        headers = {**AJAX, "Referer": plan["page"]["url"]}
         if csrf:
             headers[csrf["header"]] = csrf["token"]
         if http_method == "GET":
             return portal.request("GET", target, params=data, headers=headers)
-        body = {"_csrf": csrf["token"], **data} if csrf else data
+        body = {**data, "_csrf": csrf["token"]} if csrf else data
         return portal.request(http_method, target, data=body, headers=headers)
 
     r = send(portal.csrf())
     if r.status_code == 403:
         r = send(portal.csrf(force=True))
     r.raise_for_status()
-    return {**parse_response(r), "response_body": r.text[:2000], "submitted": data}
+    return {**parse_response(r), "response_body": r.text[:2000], "submitted": shown}
 
 
-@portal_tool
+@portal_tool(annotations=MAY_ACT)
 def discover(query: str = "", max_pages: int = 15) -> dict[str, Any]:
     """Open the menu pages whose name or link contains `query` (e.g.
     'scholarship') and return an excerpt of each. An empty query lists the
