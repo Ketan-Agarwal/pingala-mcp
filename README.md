@@ -6,7 +6,7 @@ This is an unofficial student project. IIT Kanpur does not run or endorse it.
 
 ## Requirements
 
-- Python 3.11 or newer. It was written and tested on Linux; macOS and Windows are untested.
+- Python 3.11 or newer. The automated tests run on Linux, macOS and Windows, but it has only been used with the real portal on Linux.
 - [uv](https://docs.astral.sh/uv/), which downloads the server and its Python dependencies on first run.
 - [Git](https://git-scm.com/downloads), which uv uses to download the server.
 - The IITK network or VPN.

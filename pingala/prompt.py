@@ -109,10 +109,12 @@ def _ask_browser(user: str) -> str:
                 self.send_error(404)
 
         def do_POST(self) -> None:
+            # Read the body even if it is refused: closing with unread data
+            # resets the connection before the client sees the reply.
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
             if self.path != path:
                 self.send_error(404)
                 return
-            body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
             answer.update(parse_qs(body, keep_blank_values=True))
             self.reply(DONE)
 
