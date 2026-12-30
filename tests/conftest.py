@@ -51,6 +51,8 @@ GRADES = """<strong>Current CPI:</strong><div>8.0</div><tbody><tr>""" + "".join(
     for c in ("1", "1999-2000", "1", "XX101", "Sample", '<input value="DC">', "A", "9", "", "", "")
 ) + "<tr><td>CPI/SPI -- 8.0/8.5</td>"
 PAGES = {
+    "severalForms": """<form></form><form><input name="search"></form>
+<form method="post"><input name="title"><textarea name="details"></textarea></form>""",
     "editForm": FORM,
     "listFormStatus": "<table><tr><td>Pre-registration</td></tr></table>",
     "viewGradesToStudent": GRADES,

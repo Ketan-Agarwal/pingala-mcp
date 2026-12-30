@@ -246,7 +246,8 @@ def library_dues() -> dict[str, Any]:
 @portal_tool
 def complaints(status: str = "") -> dict[str, Any]:
     """List service complaints with id, category, date, assignee and status.
-    Lodge a new one with submit_form('addLodgeComplaint', ...).
+    Lodge a new one with submit_form('addLodgeComplaint', ..., method='POST',
+    action_url='saveLodgeComplaintsStudent').
 
     Args:
         status: complaintStatus filter, e.g. 'OPEN'. The options are on the

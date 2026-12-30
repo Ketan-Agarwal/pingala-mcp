@@ -85,21 +85,20 @@ def _prepare(
         page = portal.fragment(path)
     if not page["ok"]:
         return page
-    form = next(
-        (
-            f
-            for f in page["forms"]
-            if form_action.lower() in f["action"].lower() and "logout" not in f["action"].lower()
-        ),
-        None,
-    )
-    if form is None:
+    candidates = [
+        f
+        for f in page["forms"]
+        if form_action.lower() in f["action"].lower() and "logout" not in f["action"].lower()
+    ]
+    if not candidates:
         return {
             "ok": False,
             "error": f"no form matching {form_action!r}" if form_action else "page has no form",
             "available_forms": [f["action"] for f in page["forms"]],
         }
 
+    # Pages can hold several forms with the same action; max() keeps the first on a tie
+    form = max(candidates, key=lambda f: sum(name in f["fields"] for name in values))
     fields = form["fields"]
     files = [name for name, field in fields.items() if field["type"] == "file"]
     if refused := [name for name in files if name in values]:
@@ -114,6 +113,15 @@ def _prepare(
     http_method = (method or form["method"]).upper()
     if http_method == "GET":
         data.pop("_csrf", None)  # it would end up in the address
+        if not action_url and form["action"] == page["url"]:
+            return {
+                "ok": False,
+                "error": (
+                    "this form has no address of its own, so sending it would only reload "
+                    "the page. The page's script submits it: find the address with "
+                    "raw_page() and pass it as action_url, usually with method='POST'"
+                ),
+            }
     if action_url and not action_url.startswith(("http://", "https://")):
         target = portal_url(action_url)
     else:
@@ -154,8 +162,9 @@ def submit_form(
 
     Args:
         values: field names and their new values.
-        form_action: pick the form whose action contains this text. The
-            first form is used by default.
+        form_action: only consider forms whose action contains this text.
+            Of those, the one with the most fields named in `values` is
+            used, or the first if none stands out.
         method: override the form's method.
         action_url: submit to this address instead of the form's action, for
             pages whose JavaScript posts elsewhere (e.g.

@@ -98,3 +98,21 @@ def test_file_fields(session):
     assert json.loads(pages.submit_form("editForm", {}))["files_not_sent"] == ["doc"]
     result = json.loads(pages.submit_form("editForm", {"doc": "x.pdf"}, dry_run=False))
     assert "doc" in result["error"] and session.submitted is None
+
+
+def test_form_is_chosen_by_its_fields(session):
+    values = {"details": "text"}
+    result = json.loads(pages.submit_form("severalForms", values))
+    assert result["method"] == "POST" and result["unknown_fields"] == []
+    assert result["values"] == {"title": "", "details": "text"}
+
+
+def test_form_submitted_by_a_script_needs_an_address(session):
+    values = {"search": "text"}
+    for dry_run in (True, False):
+        result = json.loads(pages.submit_form("severalForms", values, dry_run=dry_run))
+        assert "action_url" in result["error"]
+    result = json.loads(
+        pages.submit_form("severalForms", values, method="POST", action_url="save", dry_run=False)
+    )
+    assert result["ok"] and session.submitted[0] == "/IITK-0/save"
